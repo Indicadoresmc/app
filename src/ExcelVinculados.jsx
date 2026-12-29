@@ -148,42 +148,55 @@ function Resumen({tipo,r}){
 export default function ExcelVinculados({profile}){
  const[vinculos,setVinculos]=useState(null),[estado,setEstado]=useState(()=>LS.get('estado',{})),[busy,setBusy]=useState(false),[msg,setMsg]=useState('');
  const[registro,setRegistro]=useState(()=>LS.get('registro',[])),[verTodo,setVerTodo]=useState(false);
- const corriendo=useRef(false),vincRef=useRef({});
+ const corriendo=useRef(false),vincRef=useRef({}),pendiente=useRef(null),[leyendo,setLeyendo]=useState(null);
  useEffect(()=>{leerVinculos().then(v=>{vincRef.current=v;setVinculos(v)})},[]);
  const anotar=useCallback(items=>{if(!items.length)return;setRegistro(r=>{const n=[...items.map(x=>({t:Date.now(),...x})),...r].slice(0,300);LS.set('registro',n);return n})},[]);
  const ponerEstado=(tipo,e)=>setEstado(s=>{const n={...s,[tipo]:e};LS.set('estado',Object.fromEntries(Object.entries(n).filter(([,x])=>x).map(([k,{resumen,...x}])=>[k,x])));return n});
 
  // interactivo = tocaste el botón (puede pedir permiso y relee todo aunque no haya cambiado).
- const correr=useCallback(async interactivo=>{
-  const vinc=vincRef.current,tipos=TIPOS.filter(t=>vinc[t.id]).map(t=>t.id);
-  if(corriendo.current||!tipos.length)return;corriendo.current=true;
+ // solo = lista de tarjetas a leer (recién vinculadas); sin lista, todas.
+ const correr=useCallback(async(interactivo,solo)=>{
+  const vinc=vincRef.current,tipos=TIPOS.filter(t=>vinc[t.id]&&(!solo||solo.includes(t.id))).map(t=>t.id);
+  if(!tipos.length)return;
+  if(corriendo.current){ // ya está leyendo: lo pedido queda en espera en vez de perderse
+   if(interactivo||solo){const p=pendiente.current;pendiente.current={interactivo:interactivo||!!p?.interactivo,solo:interactivo||p?.interactivo?undefined:[...(p?.solo||[]),...solo]};setMsg('Está terminando de leer otro Excel. Enseguida sigue con este.')}
+   return;
+  }
+  corriendo.current=true;
+  try{
   if(interactivo){setBusy(true);setMsg('Leyendo los Excel vinculados...')}
   const permiso={};
   for(const tipo of tipos){try{let p=await vinc[tipo].queryPermission({mode:'read'});if(p!=='granted'&&interactivo)p=await vinc[tipo].requestPermission({mode:'read'});permiso[tipo]=p}catch{permiso[tipo]='denied'}}
   const sinPermiso=tipos.filter(t=>permiso[t]!=='granted');
   if(!interactivo&&sinPermiso.length)setMsg('Para que se actualice solo, tocá “Actualizar ahora” una vez y elegí “Permitir” (si aparece, “Permitir en cada visita”).');
-  const firmas=LS.get('firmas',{});let publicados=0,invalidado=false;
+  const guardarFirmas=(tipo,f)=>{const n=LS.get('firmas',{});n[tipo]={...(n[tipo]||{}),...f};LS.set('firmas',n)};let publicados=0,invalidado=false;
   for(const tipo of tipos){
-   const label=POR_ID[tipo].label;
+   const label=POR_ID[tipo].label,cambio=()=>vincRef.current[tipo]!==vinc[tipo]; // lo vincularon de nuevo mientras leía: este resultado ya no vale
+   if(cambio())continue;
    if(permiso[tipo]!=='granted'){if(interactivo){ponerEstado(tipo,{error:'El navegador no dio permiso para leer. Tocá Actualizar de nuevo y elegí “Permitir”.',t:Date.now()});anotar([{tipo:label,nivel:'error',texto:'Sin permiso del navegador para leer.'}])}continue}
-   let trabajos;
-   try{trabajos=await trabajosDe(tipo,vinc[tipo],firmas[tipo]||{},interactivo)}
-   catch(e){const err=e?.name==='NotFoundError'?(vinc[tipo].kind==='directory'?'No se pudo leer la carpeta: algún archivo se movió o se estaba guardando. Se vuelve a intentar solo; si sigue, vinculá la carpeta de nuevo.':'No se encontró: lo movieron o le cambiaron el nombre. Tocá Cambiar y elegí la CARPETA donde está: así lo encuentra siempre.'):e.message;if(estado[tipo]?.error!==err||interactivo)anotar([{tipo:label,nivel:'error',texto:err}]);ponerEstado(tipo,{error:err,t:Date.now()});continue}
+   let trabajos;setLeyendo(tipo);
+   try{trabajos=await trabajosDe(tipo,vinc[tipo],LS.get('firmas',{})[tipo]||{},interactivo)}
+   catch(e){if(cambio())continue;const err=e?.name==='NotFoundError'?(vinc[tipo].kind==='directory'?'No se pudo leer la carpeta: algún archivo se movió o se estaba guardando. Se vuelve a intentar solo; si sigue, vinculá la carpeta de nuevo.':'No se encontró: lo movieron o le cambiaron el nombre. Tocá Cambiar y elegí la CARPETA donde está: así lo encuentra siempre.'):e.message;if(estado[tipo]?.error!==err||interactivo)anotar([{tipo:label,nivel:'error',texto:err}]);ponerEstado(tipo,{error:err,t:Date.now()});continue}
    for(const t of trabajos){
+    if(cambio())break;
     try{
      if(!invalidado){invalidarDatosAnalisis();invalidado=true}
      const{review,msg:ok}=await leerYPublicar(tipo,t,profile.id),av=avisosDe(tipo,review);
-     publicados++;
+     publicados++;if(cambio())break;
      ponerEstado(tipo,{ok,avisos:av,archivo:t.nombre,periodo:textoPeriodo(t.periodo),modificado:Math.max(...t.files.map(f=>f.lastModified)),t:Date.now(),resumen:review});
      anotar([...(t.nota?[{tipo:label,archivo:t.nombre,nivel:'ok',texto:t.nota}]:[]),...av.map(x=>({tipo:label,archivo:t.nombre,nivel:'aviso',texto:x})),{tipo:label,archivo:t.nombre,nivel:'ok',texto:ok}]);
-     firmas[tipo]={...(firmas[tipo]||{}),...t.firmas};LS.set('firmas',firmas);
-    }catch(e){const err=`No se publicó: ${e.message}`;ponerEstado(tipo,{error:err,archivo:t.nombre,t:Date.now()});anotar([{tipo:label,archivo:t.nombre,nivel:'error',texto:err}]);
-     firmas[tipo]={...(firmas[tipo]||{}),...t.firmas};LS.set('firmas',firmas)} // no reintenta el mismo archivo roto cada 5 minutos
+     guardarFirmas(tipo,t.firmas);
+    }catch(e){if(cambio())break;const err=`No se publicó: ${e.message}`;ponerEstado(tipo,{error:err,archivo:t.nombre,t:Date.now()});anotar([{tipo:label,archivo:t.nombre,nivel:'error',texto:err}]);
+     guardarFirmas(tipo,t.firmas)} // no reintenta el mismo archivo roto cada 5 minutos
    }
   }
-  corriendo.current=false;
-  if(interactivo){setBusy(false);setMsg(publicados?`Listo: ${publicados} publicado(s). Mirá el Registro por si hay algo raro.`:'Revisado. Nada para publicar o hubo errores (mirá cada tarjeta).')}
+  if(interactivo){setMsg(publicados?`Listo: ${publicados} publicado(s). Mirá el Registro por si hay algo raro.`:'Revisado. Nada para publicar o hubo errores (mirá cada tarjeta).')}
   else if(publicados)setMsg(`Actualizado solo a las ${new Date().toLocaleTimeString('es-AR',{timeStyle:'short'})}: ${publicados} publicado(s).`);
+  else if(solo)setMsg('Revisado. Mirá la tarjeta para ver el resultado.');
+  }finally{
+   corriendo.current=false;setLeyendo(null);if(interactivo)setBusy(false);
+   const p=pendiente.current;pendiente.current=null;if(p)setTimeout(()=>correrRef.current(p.interactivo,p.solo),0);
+  }
  },[profile.id,anotar,estado]);
 
  // Automático: al abrir, al volver a la pestaña y cada 5 minutos.
@@ -207,7 +220,7 @@ export default function ExcelVinculados({profile}){
    }
    await guardarVinculo(tipo,h);vincRef.current={...vincRef.current,[tipo]:h};setVinculos(vincRef.current);
    const firmas=LS.get('firmas',{});delete firmas[tipo];LS.set('firmas',firmas);ponerEstado(tipo,undefined);
-   setMsg('Vinculado. Tocá “Actualizar ahora” para leerlo y publicarlo.');
+   setMsg('Vinculado. Leyendo y publicando...');correrRef.current(false,[tipo]);
   }catch(e){if(e?.name!=='AbortError')setMsg('No se pudo vincular.')}
  }
  async function quitar(tipo){await guardarVinculo(tipo,null);const{[tipo]:_,...v}=vincRef.current;vincRef.current=v;setVinculos(v);const firmas=LS.get('firmas',{});delete firmas[tipo];LS.set('firmas',firmas);ponerEstado(tipo,undefined)}
@@ -224,7 +237,8 @@ export default function ExcelVinculados({profile}){
    {h&&h.kind==='file'&&modo==='archivo'&&!e?.error&&<p className="note">Está vinculado un archivo fijo. Si suele cambiar de nombre, tocá Cambiar y elegí la carpeta.</p>}
    {e?.archivo&&<p className="note">{e.archivo}{e.periodo&&<> · <b>{e.periodo}</b></>}{e.modificado&&<> · guardado {fechaHora(e.modificado)}</>}</p>}
    {e?.resumen&&!e.error&&<div className="vinculo-review"><Resumen tipo={id} r={e.resumen}/></div>}
-   {e?.error&&<p className="vinculo-error"><AlertTriangle/>{e.error}</p>}
+   {leyendo===id&&<p className="note"><b>⏳ Leyendo y publicando...</b></p>}
+   {e?.error&&leyendo!==id&&<p className="vinculo-error"><AlertTriangle/>{e.error}</p>}
    {e?.avisos?.length>0&&!e.error&&<p className="vinculo-error" style={{color:'#b45309'}}><AlertTriangle/>{e.avisos.length} aviso(s) · mirá el Registro</p>}
    {e?.ok&&!e.error&&<p className="vinculo-ok"><CheckCircle2/>{e.ok} <small>({fechaHora(e.t)})</small></p>}
   </article>})}</div>
