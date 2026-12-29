@@ -25,16 +25,23 @@ async function mirar({ruta,file}){
  const r={set,noche};vistos.set(k,r);return r;
 }
 
-export async function elegirExcel(tipo,archivos,carpeta){
+const nivel=ruta=>ruta.split('/').length;
+const detalle=fs=>fs.slice(0,4).map(f=>`“${f.ruta}” (${f.error})`).join(', ')+(fs.length>4?` y ${fs.length-4} más`:'');
+const AYUDA='Fijate que abra en Excel y que en OneDrive esté en “Mantener siempre en este dispositivo”. Si abre bien, puede ser que la ruta sea muy larga: acortá el nombre del archivo o de la carpeta.';
+
+export async function elegirExcel(tipo,archivos,carpeta,fallas=[]){
  const esCopia=x=>COPIA.test(normal(x.ruta))?1:0;
  const orden=[...archivos].sort((a,b)=>esCopia(a)-esCopia(b)||b.file.lastModified-a.file.lastModified);
- let ilegibles=0;
+ const malos=[...fallas];
  for(const x of orden){
-  let v;try{v=await mirar(x)}catch{ilegibles++;continue}
+  let v;try{v=await mirar(x)}catch(e){malos.push({ruta:x.ruta,error:e?.name||'Error'});continue}
   if(!HOJAS[tipo].every(n=>v.set.has(normal(n))))continue;
   if(tipo==='autoelevador'&&v.noche)continue;
   if(tipo==='autoelevador_noche'&&!v.noche)continue;
+  // Lo ilegible en subcarpetas (históricos) no molesta; al mismo nivel podría ser la versión nueva: no publica la vieja.
+  const dudosos=malos.filter(f=>nivel(f.ruta)<=nivel(x.ruta));
+  if(dudosos.length)throw new Error(`Encontré “${x.ruta}”, pero no pude leer ${detalle(dudosos)} y podría ser más nuevo, así que no publiqué. ${AYUDA}`);
   return x;
  }
- throw new Error(`En “${carpeta}” no encontré el Excel${tipo==='autoelevador'?' de Mañana-Tarde':tipo==='autoelevador_noche'?' de Noche':''} (tiene que tener ${HOJAS[tipo].length>1?'las hojas':'la hoja'} ${HOJAS[tipo].join(', ')}).${ilegibles?` ${ilegibles} no se pudieron abrir.`:''}`);
+ throw new Error(`En “${carpeta}” no encontré el Excel${tipo==='autoelevador'?' de Mañana-Tarde':tipo==='autoelevador_noche'?' de Noche':''} (tiene que tener ${HOJAS[tipo].length>1?'las hojas':'la hoja'} ${HOJAS[tipo].join(', ')}).${malos.length?` No pude leer ${detalle(malos)}. ${AYUDA}`:''}`);
 }

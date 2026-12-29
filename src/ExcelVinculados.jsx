@@ -53,11 +53,17 @@ function periodoDeNombre(nombre){
 }
 const textoPeriodo=p=>p?`${MESES_TXT[p.mes-1]} ${p.anio}`:'';
 
-async function listarExcel(dir,nivel=0,ruta=''){
+const esperar=ms=>new Promise(r=>setTimeout(r,ms));
+// Un archivo que se está guardando puede fallar un instante: prueba tres veces.
+async function abrirArchivo(en){for(let i=0;;i++){try{return await en.getFile()}catch(e){if(i>=2)throw e;await esperar(400)}}}
+// Con `fallas` anota lo que no se pudo leer y sigue; sin `fallas`, corta en el primer error.
+async function listarExcel(dir,nivel=0,ruta='',fallas=null){
  const out=[];
  for await(const[n,en]of dir.entries()){
-  if(en.kind==='file'&&/\.(xlsx|xlsm|xls)$/i.test(n)&&!n.startsWith('~$'))out.push({ruta:ruta+n,file:await en.getFile()});
-  else if(en.kind==='directory'&&nivel<2)out.push(...await listarExcel(en,nivel+1,ruta+n+'/'));
+  const esExcel=en.kind==='file'&&/\.(xlsx|xlsm|xls)$/i.test(n)&&!n.startsWith('~$'),esCarpeta=en.kind==='directory'&&nivel<2;
+  if(!esExcel&&!esCarpeta)continue;
+  try{if(esExcel)out.push({ruta:ruta+n,file:await abrirArchivo(en)});else out.push(...await listarExcel(en,nivel+1,ruta+n+'/',fallas))}
+  catch(e){if(!fallas)throw e;fallas.push({ruta:ruta+n+(esCarpeta?'/':''),error:e?.name||'Error'})}
  }
  return out;
 }
@@ -80,10 +86,10 @@ async function trabajosDe(tipo,h,firmasTipo,forzar){
   const periodo=def.modo==='mes'?periodoDeNombre(f.name):null;
   return[{files:[f],nombre:f.name,periodo,anio:anioDeNombre(f.name),firmas:{'*':firma}}];
  }
- const todos=await listarExcel(h);
- if(!todos.length)throw new Error(vaciaMsg(h));
+ const fallas=def.modo==='archivo'?[]:null,todos=await listarExcel(h,0,'',fallas);
+ if(!todos.length&&!fallas?.length)throw new Error(vaciaMsg(h));
  if(def.modo==='archivo'){
-  const{file:f,ruta}=await elegirExcel(tipo,todos,h.name),firma=f.name+'|'+f.lastModified,antes=firmasTipo['*'];
+  const{file:f,ruta}=await elegirExcel(tipo,todos,h.name,fallas),firma=f.name+'|'+f.lastModified,antes=firmasTipo['*'];
   if(!forzar&&antes===firma)return[];
   const corte=antes?antes.lastIndexOf('|'):-1,nombreAntes=corte>0?antes.slice(0,corte):'';
   // Si el último publicado no está (se está guardando o lo movieron), no pisa los datos con una versión más vieja.
