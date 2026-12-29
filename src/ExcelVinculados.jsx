@@ -4,25 +4,27 @@ import{revisarExcel,publicarRevision,normal}from'./cargaExcel';
 import{invalidarDatosAnalisis}from'./datosAnalisis';
 import{revisarCapacitacion,publicarCapacitacion}from'./capacitacion';
 import{revisarHoras,publicarHoras}from'./horas';
+import{elegirExcel,anioDeNombre}from'./elegirExcel';
 
 // Excel de OneDrive vinculados en esta compu. Igual que la Diaria: al abrir la página,
 // al volver a la pestaña y cada 5 minutos se fija si algún Excel cambió; si cambió lo lee y lo
 // publica solo. Lo raro (personas no reconocidas, duplicados, errores) queda en el Registro.
 //
-// modo 'archivo'  → un Excel fijo.
+// modo 'archivo'  → un solo Excel. Si se vincula la carpeta, lo reconoce por sus hojas (no por el nombre)
+//                   y toma el guardado más recientemente: se puede renombrar o sacar una versión nueva.
 // modo 'carpeta'  → todos los Excel de la carpeta juntos (SKAP, Horas).
 // modo 'mes'      → una carpeta con un Excel por mes: toma el del mes más nuevo según el nombre
 //                   (número adelante o nombre del mes) y vuelve a publicar cualquier mes que se modifique.
 const TIPOS=[
- {id:'manual',label:'📦 Clasificación',modo:'archivo',ayuda:'Uno solo para todo el año (hoja Carga Datos).'},
+ {id:'manual',label:'📦 Clasificación',modo:'archivo',ayuda:'La carpeta donde está el Excel (hoja Carga Datos). Lo encuentra aunque cambie de nombre.'},
  {id:'picking',label:'📈 Picking',modo:'mes',filtro:'ANALISIS PICKING',ayuda:'La carpeta "Analisis Picking 2026". Toma sola el mes más nuevo.'},
  {id:'voice',label:'🎧 Errores Voice',modo:'mes',filtro:'REPORTE DE ERRORES',ayuda:'La carpeta "Errores Picking 2026". Toma sola el mes más nuevo.'},
  {id:'gatera',label:'⚠️ Errores Gatera',modo:'mes',ayuda:'El archivo o la carpeta (hoja con el nombre del mes).'},
- {id:'autoelevador',label:'🚜 Autoelevador Mañana-Tarde',modo:'archivo',ae:true,ayuda:'El Excel "Productividad_Turnos_Manana_Tarde_2026" (no la carpeta).'},
- {id:'autoelevador_noche',label:'🚜 Autoelevador Noche',modo:'archivo',ae:true,ayuda:'El Excel de Productividad del turno noche 2026 (no la carpeta).'},
- {id:'logueo',label:'⏱️ Logueo AE',modo:'archivo',ayuda:'Control_Logueo_AE_2026 (hoja Control_Diario).'},
+ {id:'autoelevador',label:'🚜 Autoelevador Mañana-Tarde',modo:'archivo',ae:true,ayuda:'La carpeta donde está el Excel de Mañana-Tarde. Lo encuentra aunque cambie de nombre.'},
+ {id:'autoelevador_noche',label:'🚜 Autoelevador Noche',modo:'archivo',ae:true,ayuda:'La carpeta donde está el Excel de Noche. Lo encuentra aunque cambie de nombre.'},
+ {id:'logueo',label:'⏱️ Logueo AE',modo:'archivo',ayuda:'La carpeta donde está el Control de Logueo. Lo encuentra aunque cambie de nombre.'},
  {id:'cap_skap',label:'🎓 SKAP y plan de acción',modo:'carpeta',ayuda:'La carpeta Skap completa (los 6 archivos de Autoelevadores y Picking).'},
- {id:'cap_matriz',label:'🎓 Habilidades (matriz)',modo:'archivo',ayuda:'Matriz por Tareas.xlsx (hoja Hechos_Capacitacion).'},
+ {id:'cap_matriz',label:'🎓 Habilidades (matriz)',modo:'archivo',ayuda:'La carpeta donde está la Matriz por Tareas. La encuentra aunque cambie de nombre.'},
  {id:'horas',label:'🕐 Horas del personal',modo:'carpeta',ayuda:'La carpeta de los Detalle de Consolidación (un Excel por turno).'}
 ];
 const POR_ID=Object.fromEntries(TIPOS.map(t=>[t.id,t]));
@@ -76,11 +78,18 @@ async function trabajosDe(tipo,h,firmasTipo,forzar){
   const f=await h.getFile(),firma=f.name+'|'+f.lastModified;
   if(!forzar&&firmasTipo['*']===firma)return[];
   const periodo=def.modo==='mes'?periodoDeNombre(f.name):null;
-  return[{files:[f],nombre:f.name,periodo,firmas:{'*':firma}}];
+  return[{files:[f],nombre:f.name,periodo,anio:anioDeNombre(f.name),firmas:{'*':firma}}];
  }
- if(def.modo==='archivo')throw new Error('Acá va el Excel, no la carpeta. Tocá Cambiar y elegí el archivo.');
  const todos=await listarExcel(h);
  if(!todos.length)throw new Error(vaciaMsg(h));
+ if(def.modo==='archivo'){
+  const{file:f,ruta}=await elegirExcel(tipo,todos,h.name),firma=f.name+'|'+f.lastModified,antes=firmasTipo['*'];
+  if(!forzar&&antes===firma)return[];
+  const corte=antes?antes.lastIndexOf('|'):-1,nombreAntes=corte>0?antes.slice(0,corte):'';
+  // Si el último publicado no está (se está guardando o lo movieron), no pisa los datos con una versión más vieja.
+  if(corte>0&&f.lastModified<+antes.slice(corte+1))throw new Error(`No encontré “${nombreAntes}” y el que queda (“${f.name}”) es más viejo, así que no lo publiqué. Si igual es el correcto, tocá Cambiar y elegí la carpeta de nuevo.`);
+  return[{files:[f],nombre:ruta,periodo:null,anio:anioDeNombre(f.name),nota:nombreAntes&&nombreAntes!==f.name?`Cambió el nombre: antes “${nombreAntes}”, ahora “${f.name}”.`:'',firmas:{'*':firma}}];
+ }
  if(def.modo==='carpeta'){
   const firma=todos.map(x=>x.ruta+'|'+x.file.lastModified).sort().join(';');
   if(!forzar&&firmasTipo['*']===firma)return[];
@@ -103,7 +112,7 @@ async function trabajosDe(tipo,h,firmasTipo,forzar){
 
 // ---------- leer y publicar ----------
 async function leerYPublicar(tipo,t,perfilId){
- const f=t.files[0],hoy=new Date(),anio=t.periodo?.anio||hoy.getFullYear(),mes=t.periodo?.mes||hoy.getMonth()+1;
+ const f=t.files[0],hoy=new Date(),anio=t.periodo?.anio||t.anio||hoy.getFullYear(),mes=t.periodo?.mes||hoy.getMonth()+1;
  let review,listo,msg;
  if(tipo==='horas'){review=await revisarHoras(t.files);listo=review.valid.length>0;if(!listo)throw new Error('No encontré horas (columnas Empleado, Legajo y Concepto).');msg=await publicarHoras(review,{archivo:t.nombre})}
  else if(esCap(tipo)){review=await revisarCapacitacion(t.files);if(!capListo(review))throw new Error(tipo==='cap_skap'?'No encontré las hojas Consolidado ni BASE_PLAN_ACCION.':'No encontré la hoja Hechos_Capacitacion.');msg=await publicarCapacitacion(review,{archivo:t.nombre})}
@@ -153,14 +162,14 @@ export default function ExcelVinculados({profile}){
    if(permiso[tipo]!=='granted'){if(interactivo){ponerEstado(tipo,{error:'El navegador no dio permiso para leer. Tocá Actualizar de nuevo y elegí “Permitir”.',t:Date.now()});anotar([{tipo:label,nivel:'error',texto:'Sin permiso del navegador para leer.'}])}continue}
    let trabajos;
    try{trabajos=await trabajosDe(tipo,vinc[tipo],firmas[tipo]||{},interactivo)}
-   catch(e){const err=e?.name==='NotFoundError'?'No se encontró. Si OneDrive lo movió o renombró, vinculalo de nuevo.':e.message;if(estado[tipo]?.error!==err||interactivo)anotar([{tipo:label,nivel:'error',texto:err}]);ponerEstado(tipo,{error:err,t:Date.now()});continue}
+   catch(e){const err=e?.name==='NotFoundError'?(vinc[tipo].kind==='directory'?'No se pudo leer la carpeta: algún archivo se movió o se estaba guardando. Se vuelve a intentar solo; si sigue, vinculá la carpeta de nuevo.':'No se encontró: lo movieron o le cambiaron el nombre. Tocá Cambiar y elegí la CARPETA donde está: así lo encuentra siempre.'):e.message;if(estado[tipo]?.error!==err||interactivo)anotar([{tipo:label,nivel:'error',texto:err}]);ponerEstado(tipo,{error:err,t:Date.now()});continue}
    for(const t of trabajos){
     try{
      if(!invalidado){invalidarDatosAnalisis();invalidado=true}
      const{review,msg:ok}=await leerYPublicar(tipo,t,profile.id),av=avisosDe(tipo,review);
      publicados++;
      ponerEstado(tipo,{ok,avisos:av,archivo:t.nombre,periodo:textoPeriodo(t.periodo),modificado:Math.max(...t.files.map(f=>f.lastModified)),t:Date.now(),resumen:review});
-     anotar([...av.map(x=>({tipo:label,archivo:t.nombre,nivel:'aviso',texto:x})),{tipo:label,archivo:t.nombre,nivel:'ok',texto:ok}]);
+     anotar([...(t.nota?[{tipo:label,archivo:t.nombre,nivel:'ok',texto:t.nota}]:[]),...av.map(x=>({tipo:label,archivo:t.nombre,nivel:'aviso',texto:x})),{tipo:label,archivo:t.nombre,nivel:'ok',texto:ok}]);
      firmas[tipo]={...(firmas[tipo]||{}),...t.firmas};LS.set('firmas',firmas);
     }catch(e){const err=`No se publicó: ${e.message}`;ponerEstado(tipo,{error:err,archivo:t.nombre,t:Date.now()});anotar([{tipo:label,archivo:t.nombre,nivel:'error',texto:err}]);
      firmas[tipo]={...(firmas[tipo]||{}),...t.firmas};LS.set('firmas',firmas)} // no reintenta el mismo archivo roto cada 5 minutos
@@ -184,7 +193,7 @@ export default function ExcelVinculados({profile}){
   const def=POR_ID[tipo];
   try{
    let h;
-   if(def.modo==='archivo'||(tipo==='gatera'&&!window.confirm('¿Vas a vincular la CARPETA de Gatera?\n\nAceptar = carpeta (toma el mes más nuevo)\nCancelar = un archivo'))){
+   if((def.modo==='archivo'&&!window.confirm('¿Vas a vincular la CARPETA donde está el Excel?\n\nAceptar = carpeta (recomendado: lo encuentra aunque cambie de nombre)\nCancelar = un archivo fijo'))||(tipo==='gatera'&&!window.confirm('¿Vas a vincular la CARPETA de Gatera?\n\nAceptar = carpeta (toma el mes más nuevo)\nCancelar = un archivo'))){
     [h]=await window.showOpenFilePicker({types:[{description:'Excel',accept:{'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':['.xlsx','.xlsm'],'application/vnd.ms-excel':['.xls']}}],multiple:false});
    }else{
     if(typeof window.showDirectoryPicker!=='function')return setMsg('Este navegador no deja vincular carpetas. Usá Chrome o Edge en la compu.');
@@ -206,6 +215,7 @@ export default function ExcelVinculados({profile}){
    <div className="vinculo-top"><b>{label}</b>{h?<span className="vinculo-archivo">{h.kind==='directory'?'📁 ':''}{h.name}</span>:<small>{ayuda}</small>}
     <span className="vinculo-acciones">{h?<><button onClick={()=>vincular(id)} disabled={busy}><Link2/>Cambiar</button><button onClick={()=>quitar(id)} disabled={busy} title="Desvincular"><Unlink/></button></>:<button onClick={()=>vincular(id)} disabled={busy}><Link2/>Vincular</button>}</span></div>
    {h&&h.kind==='file'&&modo==='mes'&&<p className="note">Está vinculado un archivo. Si tocás Cambiar y elegís la carpeta, toma solo el mes nuevo cada mes.</p>}
+   {h&&h.kind==='file'&&modo==='archivo'&&!e?.error&&<p className="note">Está vinculado un archivo fijo. Si suele cambiar de nombre, tocá Cambiar y elegí la carpeta.</p>}
    {e?.archivo&&<p className="note">{e.archivo}{e.periodo&&<> · <b>{e.periodo}</b></>}{e.modificado&&<> · guardado {fechaHora(e.modificado)}</>}</p>}
    {e?.resumen&&!e.error&&<div className="vinculo-review"><Resumen tipo={id} r={e.resumen}/></div>}
    {e?.error&&<p className="vinculo-error"><AlertTriangle/>{e.error}</p>}
@@ -220,6 +230,6 @@ export default function ExcelVinculados({profile}){
    {!mostrar.length?<p className="note">{verTodo?'Todavía no hay nada.':'Sin avisos. Todo lo publicado coincidió con el personal cargado.'}</p>:
     <ul className="registro-lista">{mostrar.map((x,i)=><li key={x.t+'-'+i} className={'reg-'+x.nivel}><small>{fechaHora(x.t)}</small> <b>{x.tipo}</b>{x.archivo&&<small> · {x.archivo}</small>}<br/>{x.nivel==='error'?'❌ ':x.nivel==='aviso'?'⚠️ ':'✅ '}{x.texto}</li>)}</ul>}
   </div>
-  <p className="note">Picking, Voice y Gatera toman el mes del nombre del archivo (número adelante o el mes escrito). Autoelevador: cada Excel publica solo sus turnos, así Mañana-Tarde y Noche no se pisan. El navegador puede pedir permiso una vez por sesión: tocá “Actualizar ahora” y elegí “Permitir”.</p>
+  <p className="note">Picking, Voice y Gatera toman el mes del nombre del archivo (número adelante o el mes escrito). Autoelevador: cada Excel publica solo sus turnos, así Mañana-Tarde y Noche no se pisan (pueden estar en la misma carpeta). Si hay varias versiones de un Excel, toma la última guardada; dejá el año en el nombre. El navegador puede pedir permiso una vez por sesión: tocá “Actualizar ahora” y elegí “Permitir”.</p>
  </section>;
 }
